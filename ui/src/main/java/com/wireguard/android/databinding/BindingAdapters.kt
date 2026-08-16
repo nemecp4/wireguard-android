@@ -4,12 +4,14 @@
  */
 package com.wireguard.android.databinding
 
+import android.content.res.ColorStateList
 import android.text.InputFilter
 import android.view.LayoutInflater
 import android.view.View
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import androidx.databinding.BindingAdapter
 import androidx.databinding.DataBindingUtil
 import androidx.databinding.ObservableList
@@ -18,8 +20,10 @@ import androidx.databinding.adapters.ListenerUtil
 import androidx.fragment.app.Fragment
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.materialswitch.MaterialSwitch
 import com.wireguard.android.BR
 import com.wireguard.android.R
+import com.wireguard.android.backend.Tunnel
 import com.wireguard.android.databinding.ObservableKeyedRecyclerViewAdapter.RowConfigurationHandler
 import com.wireguard.android.widget.ToggleSwitch
 import com.wireguard.android.widget.ToggleSwitch.OnBeforeCheckedChangeListener
@@ -190,5 +194,19 @@ object BindingAdapters {
     @BindingAdapter("isDeleting")
     fun setIsDeleting(card: TvCardView, deleting: Boolean) {
         card.isDeleting = deleting
+    }
+
+    @JvmStatic
+    @BindingAdapter("tunnelState", "onDemandTriggered")
+    fun setTunnelToggleColor(view: MaterialSwitch, state: Tunnel.State?, onDemandTriggered: Boolean) {
+        val colorRes = when {
+            onDemandTriggered -> R.color.on_demand_triggered_color
+            state == Tunnel.State.UP -> R.color.tunnel_active_color
+            else -> R.color.tunnel_inactive_color
+        }
+        val color = ContextCompat.getColor(view.context, colorRes)
+        val colorStateList = ColorStateList.valueOf(color)
+        view.thumbTintList = colorStateList
+        view.trackTintList = colorStateList
     }
 }
