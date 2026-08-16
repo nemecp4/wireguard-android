@@ -92,6 +92,10 @@ abstract class BaseFragment : Fragment(), OnSelectedTunnelChangedListener {
         activity.lifecycleScope.launch {
             try {
                 tunnel.setStateAsync(Tunnel.State.of(checked))
+                // Clear triggered state on manual deactivation; ensure not triggered on manual activation
+                if (tunnel.onDemandTriggered) {
+                    tunnel.onOnDemandTriggeredChanged(false)
+                }
             } catch (e: Throwable) {
                 val error = ErrorMessages[e]
                 val messageResId = if (checked) R.string.error_up else R.string.error_down

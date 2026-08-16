@@ -10,6 +10,7 @@ import androidx.databinding.Bindable
 import com.wireguard.android.BR
 import com.wireguard.android.backend.Statistics
 import com.wireguard.android.backend.Tunnel
+import com.wireguard.android.ondemand.OnDemandSettings
 import com.wireguard.android.databinding.Keyed
 import com.wireguard.android.util.applicationScope
 import com.wireguard.config.Config
@@ -134,6 +135,28 @@ class ObservableTunnel internal constructor(
         this.statistics = statistics
         notifyPropertyChanged(BR.statistics)
         return statistics
+    }
+
+
+    @get:Bindable
+    var onDemandTriggered: Boolean = false
+        private set
+
+    fun onOnDemandTriggeredChanged(triggered: Boolean): Boolean {
+        this.onDemandTriggered = triggered
+        notifyPropertyChanged(BR.onDemandTriggered)
+        return triggered
+    }
+
+
+    @get:Bindable
+    var onDemandSettings: OnDemandSettings = OnDemandSettings.DEFAULT
+        private set
+
+    fun onOnDemandSettingsChanged(settings: OnDemandSettings): OnDemandSettings {
+        this.onDemandSettings = settings
+        notifyPropertyChanged(BR.onDemandSettings)
+        return settings
     }
 
 

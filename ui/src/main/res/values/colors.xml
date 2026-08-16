@@ -64,4 +64,9 @@
     <color name="md_theme_dark_surfaceTint">#ADC7FF</color>
     <color name="md_theme_dark_outlineVariant">#44474F</color>
     <color name="md_theme_dark_scrim">#000000</color>
+
+    <!-- On-Demand toggle indicator colors -->
+    <color name="tunnel_active_color">#2196F3</color>
+    <color name="on_demand_triggered_color">#FFC107</color>
+    <color name="tunnel_inactive_color">#9E9E9E</color>
 </resources>

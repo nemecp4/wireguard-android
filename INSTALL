@@ -1,0 +1,112 @@
+# Building WireGuard for Android on Ubuntu (24.04+)
+
+## Prerequisites
+
+### 1. System packages
+
+    sudo apt update
+    sudo apt install -y \
+        openjdk-17-jdk \
+        git \
+        curl \
+        unzip \
+        make \
+        gcc \
+        g++ \
+        patch
+
+`flock` is part of `util-linux` which is installed by default on Ubuntu.
+
+### 2. Android SDK and NDK
+
+Install Android command-line tools (if not using Android Studio):
+
+    mkdir -p ~/Android/Sdk/cmdline-tools
+    curl -o /tmp/cmdline-tools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+    unzip /tmp/cmdline-tools.zip -d ~/Android/Sdk/cmdline-tools
+    mv ~/Android/Sdk/cmdline-tools/cmdline-tools ~/Android/Sdk/cmdline-tools/latest
+
+Add to your shell profile (~/.bashrc or ~/.zshrc):
+
+    export ANDROID_HOME=~/Android/Sdk
+    export ANDROID_SDK_ROOT=~/Android/Sdk
+    export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+
+Then install required SDK components:
+
+    sdkmanager --sdk_root=$ANDROID_HOME \
+        "platform-tools" \
+        "platforms;android-36" \
+        "build-tools;36.0.0" \
+        "ndk;28.2.13676358" \
+        "cmake;3.22.1"
+
+Accept licenses:
+
+    yes | sdkmanager --licenses
+
+### 3. Go (downloaded automatically)
+
+The build system automatically downloads Go 1.24.3 into
+`$GRADLE_USER_HOME/caches/golang/` during the native build. No manual
+Go installation is needed.
+
+## Clone and initialize
+
+    git clone --recurse-submodules https://git.zx2c4.com/wireguard-android
+    cd wireguard-android
+
+If you already cloned without `--recurse-submodules`:
+
+    git submodule update --init --recursive
+
+This populates the required native source directories:
+
+    tunnel/tools/wireguard-tools/   (C sources for wg and wg-quick)
+    tunnel/tools/elf-cleaner/       (ELF post-processing tool)
+
+## Build
+
+Debug APK:
+
+    ./gradlew assembleDebug
+
+Release APK (requires signing config):
+
+    ./gradlew assembleRelease
+
+Run unit tests:
+
+    ./gradlew test
+
+## Common build failures
+
+### "Cannot find source file: wireguard-tools/src/wg-quick/android.c"
+
+Submodules are not initialized. Run:
+
+    git submodule update --init --recursive
+
+### CMake or NDK not found
+
+Ensure the NDK and CMake versions match what the project expects. Check
+the error output for the expected path and install via `sdkmanager`:
+
+    sdkmanager "ndk;28.2.13676358" "cmake;3.22.1"
+
+### Go download fails (network / flock issues)
+
+The Makefile downloads Go automatically using `curl` and validates with
+`sha256sum`. If your network requires a proxy, set `http_proxy` /
+`https_proxy` in your environment. `flock` is provided by `util-linux`
+(pre-installed on Ubuntu).
+
+### Java version mismatch
+
+The project requires JDK 17. Verify with:
+
+    java -version
+
+If multiple JDKs are installed, set:
+
+    export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64

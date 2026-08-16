@@ -21,6 +21,8 @@ import com.wireguard.android.backend.Backend
 import com.wireguard.android.backend.GoBackend
 import com.wireguard.android.backend.WgQuickBackend
 import com.wireguard.android.configStore.FileConfigStore
+import com.wireguard.android.configStore.OnDemandSettingsStore
+import com.wireguard.android.model.NetworkMonitor
 import com.wireguard.android.model.TunnelManager
 import com.wireguard.android.updater.Updater
 import com.wireguard.android.util.RootShell
@@ -48,6 +50,7 @@ class Application : android.app.Application() {
     private lateinit var preferencesDataStore: DataStore<Preferences>
     private lateinit var toolsInstaller: ToolsInstaller
     private lateinit var tunnelManager: TunnelManager
+    private lateinit var networkMonitor: NetworkMonitor
 
     override fun attachBaseContext(context: Context) {
         super.attachBaseContext(context)
@@ -106,8 +109,11 @@ class Application : android.app.Application() {
         } else {
             AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
         }
-        tunnelManager = TunnelManager(FileConfigStore(applicationContext))
+        tunnelManager = TunnelManager(FileConfigStore(applicationContext), OnDemandSettingsStore(applicationContext))
         tunnelManager.onCreate()
+        networkMonitor = NetworkMonitor(applicationContext, tunnelManager)
+        tunnelManager.networkMonitor = networkMonitor
+        networkMonitor.start()
         coroutineScope.launch(Dispatchers.IO) {
             try {
                 backend = determineBackend()
@@ -125,6 +131,7 @@ class Application : android.app.Application() {
     }
 
     override fun onTerminate() {
+        networkMonitor.stop()
         coroutineScope.cancel()
         super.onTerminate()
     }
@@ -147,6 +154,8 @@ class Application : android.app.Application() {
         fun getToolsInstaller() = get().toolsInstaller
 
         fun getTunnelManager() = get().tunnelManager
+
+        fun getNetworkMonitor() = get().networkMonitor
 
         fun getCoroutineScope() = get().coroutineScope
     }

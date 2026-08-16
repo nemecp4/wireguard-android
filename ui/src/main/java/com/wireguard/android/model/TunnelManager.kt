@@ -20,7 +20,9 @@ import com.wireguard.android.R
 import com.wireguard.android.backend.Statistics
 import com.wireguard.android.backend.Tunnel
 import com.wireguard.android.configStore.ConfigStore
+import com.wireguard.android.configStore.OnDemandSettingsStore
 import com.wireguard.android.databinding.ObservableSortedKeyedArrayList
+import com.wireguard.android.ondemand.OnDemandSettings
 import com.wireguard.android.util.ErrorMessages
 import com.wireguard.android.util.UserKnobs
 import com.wireguard.android.util.applicationScope
@@ -37,11 +39,12 @@ import kotlinx.coroutines.withContext
 /**
  * Maintains and mediates changes to the set of available WireGuard tunnels,
  */
-class TunnelManager(private val configStore: ConfigStore) : BaseObservable() {
+class TunnelManager(private val configStore: ConfigStore, private val onDemandSettingsStore: OnDemandSettingsStore) : BaseObservable() {
     private val tunnels = CompletableDeferred<ObservableSortedKeyedArrayList<String, ObservableTunnel>>()
     private val context: Context = get()
     private val tunnelMap: ObservableSortedKeyedArrayList<String, ObservableTunnel> = ObservableSortedKeyedArrayList(TunnelComparator)
     private var haveLoaded = false
+    var networkMonitor: NetworkMonitor? = null
 
     private fun addToList(name: String, config: Config?, state: Tunnel.State): ObservableTunnel {
         val tunnel = ObservableTunnel(this, name, config, state)
@@ -76,6 +79,11 @@ class TunnelManager(private val configStore: ConfigStore) : BaseObservable() {
                     withContext(Dispatchers.IO) { getBackend().setState(tunnel, Tunnel.State.UP, tunnel.config) }
                 throw e
             }
+            try {
+                withContext(Dispatchers.IO) { onDemandSettingsStore.delete(tunnel.name) }
+            } catch (e: Throwable) {
+                Log.w(TAG, "Failed to delete on-demand settings for tunnel ${tunnel.name}", e)
+            }
         } catch (e: Throwable) {
             // Failure, put the tunnel back.
             tunnelMap.add(tunnel)
@@ -98,6 +106,17 @@ class TunnelManager(private val configStore: ConfigStore) : BaseObservable() {
         tunnel.onConfigChanged(withContext(Dispatchers.IO) { configStore.load(tunnel.name) })!!
     }
 
+    suspend fun getOnDemandSettings(tunnel: ObservableTunnel): OnDemandSettings = withContext(Dispatchers.Main.immediate) {
+        val settings = withContext(Dispatchers.IO) { onDemandSettingsStore.load(tunnel.name) }
+        tunnel.onOnDemandSettingsChanged(settings)
+    }
+
+    suspend fun setOnDemandSettings(tunnel: ObservableTunnel, settings: OnDemandSettings) = withContext(Dispatchers.Main.immediate) {
+        withContext(Dispatchers.IO) { onDemandSettingsStore.save(tunnel.name, settings) }
+        tunnel.onOnDemandSettingsChanged(settings)
+        networkMonitor?.onTunnelOnDemandChanged(tunnel)
+    }
+
     fun onCreate() {
         applicationScope.launch {
             try {
@@ -115,6 +134,14 @@ class TunnelManager(private val configStore: ConfigStore) : BaseObservable() {
             val lastUsedName = UserKnobs.lastUsedTunnel.first()
             if (lastUsedName != null)
                 lastUsedTunnel = tunnelMap[lastUsedName]
+            for (tunnel in tunnelMap) {
+                try {
+                    val settings = withContext(Dispatchers.IO) { onDemandSettingsStore.load(tunnel.name) }
+                    tunnel.onOnDemandSettingsChanged(settings)
+                } catch (e: Throwable) {
+                    Log.e(TAG, "Failed to load on-demand settings for tunnel ${tunnel.name}", e)
+                }
+            }
             haveLoaded = true
             restoreState(true)
             tunnels.complete(tunnelMap)
@@ -176,8 +203,14 @@ class TunnelManager(private val configStore: ConfigStore) : BaseObservable() {
         try {
             if (originalState == Tunnel.State.UP)
                 withContext(Dispatchers.IO) { getBackend().setState(tunnel, Tunnel.State.DOWN, null) }
+            val oldName = tunnel.name
             withContext(Dispatchers.IO) { configStore.rename(tunnel.name, name) }
             newName = tunnel.onNameChanged(name)
+            try {
+                withContext(Dispatchers.IO) { onDemandSettingsStore.rename(oldName, name) }
+            } catch (e: Throwable) {
+                Log.w(TAG, "Failed to rename on-demand settings from $oldName to $name", e)
+            }
             if (originalState == Tunnel.State.UP)
                 withContext(Dispatchers.IO) { getBackend().setState(tunnel, Tunnel.State.UP, tunnel.config) }
         } catch (e: Throwable) {
@@ -206,6 +239,9 @@ class TunnelManager(private val configStore: ConfigStore) : BaseObservable() {
         }
         tunnel.onStateChanged(newState)
         saveState()
+        if (newState == Tunnel.State.UP) {
+            networkMonitor?.onTunnelStateChanged(tunnel)
+        }
         if (throwable != null)
             throw throwable
         newState

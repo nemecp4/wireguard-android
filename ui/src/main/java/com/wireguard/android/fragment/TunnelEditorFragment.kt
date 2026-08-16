@@ -16,22 +16,37 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
+import android.widget.AutoCompleteTextView
 import android.widget.EditText
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.os.BundleCompat
 import androidx.core.view.MenuProvider
+import androidx.databinding.Observable
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.snackbar.Snackbar
 import com.wireguard.android.Application
+import com.wireguard.android.BR
 import com.wireguard.android.R
 import com.wireguard.android.backend.Tunnel
 import com.wireguard.android.databinding.TunnelEditorFragmentBinding
 import com.wireguard.android.model.ObservableTunnel
+import com.wireguard.android.ondemand.OnDemandSettings
+import com.wireguard.android.ondemand.SsidSuggestionAdapter
+import com.wireguard.android.ondemand.TrustedSsidListManager
+import com.wireguard.android.ondemand.WifiNetworkProvider
 import com.wireguard.android.util.AdminKnobs
 import com.wireguard.android.util.BiometricAuthenticator
 import com.wireguard.android.util.ErrorMessages
+import com.wireguard.android.util.WifiPermissionHelper
+import com.wireguard.android.viewmodel.AddSsidResult
 import com.wireguard.android.viewmodel.ConfigProxy
+import com.wireguard.android.viewmodel.OnDemandProxy
+import com.wireguard.android.viewmodel.addTrustedSsid
+import com.wireguard.android.viewmodel.getTrustedSsidList
+import com.wireguard.android.viewmodel.removeTrustedSsid
+import com.wireguard.android.viewmodel.removeTrustedSsid
 import com.wireguard.config.Config
 import kotlinx.coroutines.launch
 
@@ -42,6 +57,24 @@ class TunnelEditorFragment : BaseFragment(), MenuProvider {
     private var haveShownKeys = false
     private var binding: TunnelEditorFragmentBinding? = null
     private var tunnel: ObservableTunnel? = null
+    private var onDemandProxy: OnDemandProxy? = null
+    private var wifiNetworkProvider: WifiNetworkProvider? = null
+    private var ssidAdapter: SsidSuggestionAdapter? = null
+    private var trustedListManager: TrustedSsidListManager? = null
+    private var onDemandPropertyCallback: Observable.OnPropertyChangedCallback? = null
+
+    private val permissionLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+        val allGranted = results.values.all { it }
+        if (allGranted) {
+            // Permission granted — proceed with save
+            performSave()
+        } else {
+            // Permission denied — uncheck the trusted wifi option and show message
+            onDemandProxy?.disconnectOnTrustedWifi = false
+            val binding = binding ?: return@registerForActivityResult
+            Snackbar.make(binding.mainContainer, R.string.on_demand_permission_required, Snackbar.LENGTH_LONG).show()
+        }
+    }
 
     private fun onConfigLoaded(config: Config) {
         binding?.config = ConfigProxy(config)
@@ -86,12 +119,114 @@ class TunnelEditorFragment : BaseFragment(), MenuProvider {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         requireActivity().addMenuProvider(this, viewLifecycleOwner, Lifecycle.State.RESUMED)
+
+        wifiNetworkProvider = WifiNetworkProvider(requireContext())
+        ssidAdapter = SsidSuggestionAdapter(
+            requireContext(),
+            wifiNetworkProvider!!,
+            { onDemandProxy?.getTrustedSsidList() ?: emptyList() }
+        )
+        binding?.onDemandSsidInput?.apply {
+            setAdapter(ssidAdapter)
+            threshold = 0
+        }
+        trustedListManager = binding?.trustedWifiCheckboxList?.let { container ->
+            TrustedSsidListManager(container) { ssid ->
+                onDemandProxy?.removeTrustedSsid(ssid)
+                trustedListManager?.removeItem(ssid)
+                binding?.onDemandSsidInput?.announceForAccessibility(
+                    getString(R.string.on_demand_ssid_removed, ssid)
+                )
+                // Invalidate filter so removed SSID reappears in suggestions
+                ssidAdapter?.filter?.filter(binding?.onDemandSsidInput?.text)
+            }
+        }
+        binding?.onDemandSsidInput?.apply {
+            setOnItemClickListener { parent, _, position, _ ->
+                val selectedSsid = parent.getItemAtPosition(position) as String
+                onSsidAdded(selectedSsid, this)
+            }
+            setOnEditorActionListener { textView, actionId, event ->
+                val isDone = actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+                val isEnterKey = event != null &&
+                    event.keyCode == android.view.KeyEvent.KEYCODE_ENTER &&
+                    event.action == android.view.KeyEvent.ACTION_DOWN
+                if (isDone || isEnterKey) {
+                    val inputText = textView.text.toString()
+                    if (inputText.isNotEmpty()) {
+                        onSsidAdded(inputText, textView)
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+            setOnFocusChangeListener { view, hasFocus ->
+                if (hasFocus) {
+                    ssidAdapter?.refreshKnownNetworks()
+                    val autoComplete = view as? AutoCompleteTextView
+                    autoComplete?.let { actv ->
+                        ssidAdapter?.filter?.filter(actv.text) { count ->
+                            if (count > 0) {
+                                actv.showDropDown()
+                            } else {
+                                actv.dismissDropDown()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun syncCheckboxListFromProxy() {
+        trustedListManager?.rebuildList(onDemandProxy?.getTrustedSsidList() ?: emptyList())
+    }
+
+    private fun registerOnDemandCallback() {
+        onDemandPropertyCallback?.let { onDemandProxy?.removeOnPropertyChangedCallback(it) }
+        onDemandPropertyCallback = object : Observable.OnPropertyChangedCallback() {
+            override fun onPropertyChanged(sender: Observable?, propertyId: Int) {
+                if (propertyId == BR.disconnectOnTrustedWifi) {
+                    val proxy = onDemandProxy ?: return
+                    if (proxy.disconnectOnTrustedWifi) {
+                        syncCheckboxListFromProxy()
+                    }
+                }
+            }
+        }
+        onDemandProxy?.addOnPropertyChangedCallback(onDemandPropertyCallback!!)
     }
 
     override fun onDestroyView() {
         activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        onDemandPropertyCallback?.let { onDemandProxy?.removeOnPropertyChangedCallback(it) }
+        onDemandPropertyCallback = null
         binding = null
+        wifiNetworkProvider = null
+        ssidAdapter = null
+        trustedListManager = null
         super.onDestroyView()
+    }
+
+    private fun onSsidAdded(ssid: String, view: View) {
+        val result = onDemandProxy?.addTrustedSsid(ssid) ?: return
+        when (result) {
+            AddSsidResult.ADDED -> {
+                binding?.onDemandSsidInput?.setText("")
+                trustedListManager?.addItem(ssid.trim())
+                view.announceForAccessibility(getString(R.string.on_demand_ssid_added, ssid.trim()))
+            }
+            AddSsidResult.DUPLICATE -> {
+                binding?.onDemandSsidInput?.setText("")
+            }
+            AddSsidResult.EMPTY -> {
+                // No action needed
+            }
+            AddSsidResult.AT_LIMIT -> {
+                Toast.makeText(requireContext(), R.string.on_demand_ssid_limit_reached, Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     private fun onFinished() {
@@ -125,43 +260,97 @@ class TunnelEditorFragment : BaseFragment(), MenuProvider {
                 Snackbar.make(binding!!.mainContainer, error, Snackbar.LENGTH_LONG).show()
                 return false
             }
-            val activity = requireActivity()
-            activity.lifecycleScope.launch {
-                when {
-                    tunnel == null -> {
-                        Log.d(TAG, "Attempting to create new tunnel " + binding!!.name)
-                        val manager = Application.getTunnelManager()
-                        try {
-                            onTunnelCreated(manager.create(binding!!.name!!, newConfig), null)
-                        } catch (e: Throwable) {
-                            onTunnelCreated(null, e)
-                        }
+            // Validate on-demand proxy before saving
+            val proxy = onDemandProxy
+            if (proxy != null && proxy.disconnectOnTrustedWifi) {
+                // Check WiFi permissions
+                val activity = activity ?: return false
+                if (!WifiPermissionHelper.hasRequiredPermissions(activity)) {
+                    if (WifiPermissionHelper.shouldShowRationale(activity)) {
+                        Snackbar.make(binding!!.mainContainer, R.string.on_demand_permission_rationale, Snackbar.LENGTH_LONG)
+                            .setAction(R.string.on_demand_permission_request_action) {
+                                permissionLauncher.launch(WifiPermissionHelper.getRequiredPermissions())
+                            }
+                            .show()
+                    } else {
+                        permissionLauncher.launch(WifiPermissionHelper.getRequiredPermissions())
                     }
-
-                    tunnel!!.name != binding!!.name -> {
-                        Log.d(TAG, "Attempting to rename tunnel to " + binding!!.name)
-                        try {
-                            tunnel!!.setNameAsync(binding!!.name!!)
-                            onTunnelRenamed(tunnel!!, newConfig, null)
-                        } catch (e: Throwable) {
-                            onTunnelRenamed(tunnel!!, newConfig, e)
-                        }
-                    }
-
-                    else -> {
-                        Log.d(TAG, "Attempting to save config of " + tunnel!!.name)
-                        try {
-                            tunnel!!.setConfigAsync(newConfig)
-                            onConfigSaved(tunnel!!, null)
-                        } catch (e: Throwable) {
-                            onConfigSaved(tunnel!!, e)
-                        }
-                    }
+                    return true
+                }
+                if (!WifiPermissionHelper.isLocationEnabled(activity)) {
+                    Snackbar.make(binding!!.mainContainer, R.string.on_demand_location_disabled, Snackbar.LENGTH_LONG).show()
+                    return false
                 }
             }
+            performSave()
             return true
         }
         return false
+    }
+
+    private fun performSave() {
+        binding ?: return
+        val newConfig = try {
+            binding!!.config!!.resolve()
+        } catch (e: Throwable) {
+            val error = ErrorMessages[e]
+            val tunnelName = if (tunnel == null) binding!!.name else tunnel!!.name
+            val message = getString(R.string.config_save_error, tunnelName, error)
+            Log.e(TAG, message, e)
+            Snackbar.make(binding!!.mainContainer, error, Snackbar.LENGTH_LONG).show()
+            return
+        }
+        val activity = requireActivity()
+        activity.lifecycleScope.launch {
+            when {
+                tunnel == null -> {
+                    Log.d(TAG, "Attempting to create new tunnel " + binding!!.name)
+                    val manager = Application.getTunnelManager()
+                    try {
+                        val createdTunnel = manager.create(binding!!.name!!, newConfig)
+                        saveOnDemandSettings(createdTunnel)
+                        onTunnelCreated(createdTunnel, null)
+                    } catch (e: Throwable) {
+                        onTunnelCreated(null, e)
+                    }
+                }
+
+                tunnel!!.name != binding!!.name -> {
+                    Log.d(TAG, "Attempting to rename tunnel to " + binding!!.name)
+                    try {
+                        tunnel!!.setNameAsync(binding!!.name!!)
+                        onTunnelRenamed(tunnel!!, newConfig, null)
+                    } catch (e: Throwable) {
+                        onTunnelRenamed(tunnel!!, newConfig, e)
+                    }
+                }
+
+                else -> {
+                    Log.d(TAG, "Attempting to save config of " + tunnel!!.name)
+                    try {
+                        tunnel!!.setConfigAsync(newConfig)
+                        saveOnDemandSettings(tunnel!!)
+                        onConfigSaved(tunnel!!, null)
+                    } catch (e: Throwable) {
+                        onConfigSaved(tunnel!!, e)
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun saveOnDemandSettings(targetTunnel: ObservableTunnel) {
+        try {
+            val settings = onDemandProxy?.resolve() ?: OnDemandSettings.DEFAULT
+            Application.getTunnelManager().setOnDemandSettings(targetTunnel, settings)
+        } catch (e: Throwable) {
+            Log.e(TAG, "Failed to save on-demand settings", e)
+            val binding = binding
+            if (binding != null) {
+                val error = ErrorMessages[e]
+                Snackbar.make(binding.mainContainer, error, Snackbar.LENGTH_LONG).show()
+            }
+        }
     }
 
     @Suppress("UNUSED_PARAMETER")
@@ -199,6 +388,7 @@ class TunnelEditorFragment : BaseFragment(), MenuProvider {
 
     override fun onSaveInstanceState(outState: Bundle) {
         if (binding != null) outState.putParcelable(KEY_LOCAL_CONFIG, binding!!.config)
+        if (onDemandProxy != null) outState.putParcelable(KEY_LOCAL_ON_DEMAND, onDemandProxy)
         outState.putString(KEY_ORIGINAL_NAME, if (tunnel == null) null else tunnel!!.name)
         super.onSaveInstanceState(outState)
     }
@@ -218,8 +408,23 @@ class TunnelEditorFragment : BaseFragment(), MenuProvider {
                 } catch (_: Throwable) {
                 }
             }
+            lifecycleScope.launch {
+                try {
+                    val settings = Application.getTunnelManager().getOnDemandSettings(tunnel!!)
+                    onDemandProxy = OnDemandProxy.from(settings)
+                } catch (_: Throwable) {
+                    onDemandProxy = OnDemandProxy()
+                }
+                binding?.onDemandProxy = onDemandProxy
+                registerOnDemandCallback()
+                syncCheckboxListFromProxy()
+            }
         } else {
             binding!!.name = ""
+            onDemandProxy = OnDemandProxy()
+            binding?.onDemandProxy = onDemandProxy
+            registerOnDemandCallback()
+            syncCheckboxListFromProxy()
         }
     }
 
@@ -255,6 +460,7 @@ class TunnelEditorFragment : BaseFragment(), MenuProvider {
             Log.d(TAG, "Attempting to save config of renamed tunnel " + tunnel!!.name)
             try {
                 renamedTunnel.setConfigAsync(newConfig)
+                saveOnDemandSettings(renamedTunnel)
                 onConfigSaved(renamedTunnel, null)
             } catch (e: Throwable) {
                 onConfigSaved(renamedTunnel, e)
@@ -281,6 +487,13 @@ class TunnelEditorFragment : BaseFragment(), MenuProvider {
             val config = BundleCompat.getParcelable(savedInstanceState, KEY_LOCAL_CONFIG, ConfigProxy::class.java)!!
             val originalName = savedInstanceState.getString(KEY_ORIGINAL_NAME)
             if (tunnel != null && tunnel!!.name != originalName) onSelectedTunnelChanged(null, tunnel) else binding!!.config = config
+            val savedOnDemand = BundleCompat.getParcelable(savedInstanceState, KEY_LOCAL_ON_DEMAND, OnDemandProxy::class.java)
+            if (savedOnDemand != null) {
+                onDemandProxy = savedOnDemand
+                binding?.onDemandProxy = onDemandProxy
+                registerOnDemandCallback()
+                syncCheckboxListFromProxy()
+            }
         }
         super.onViewStateRestored(savedInstanceState)
     }
@@ -327,6 +540,7 @@ class TunnelEditorFragment : BaseFragment(), MenuProvider {
 
     companion object {
         private const val KEY_LOCAL_CONFIG = "local_config"
+        private const val KEY_LOCAL_ON_DEMAND = "local_on_demand"
         private const val KEY_ORIGINAL_NAME = "original_name"
         private const val TAG = "WireGuard/TunnelEditorFragment"
     }

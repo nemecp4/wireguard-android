@@ -1,0 +1,123 @@
+# Building WireGuard for Android on macOS
+
+## Prerequisites
+
+### 1. Xcode command-line tools
+
+    xcode-select --install
+
+### 2. Homebrew packages
+
+    brew install openjdk@17 git curl make coreutils flock
+
+- `coreutils` provides `sha256sum` (as `gsha256sum`)
+- `flock` installs the [discoteq/flock](https://github.com/discoteq/flock)
+  drop-in replacement for the Linux `flock(1)` command
+
+Add to your shell profile (~/.zshrc):
+
+    export PATH="/opt/homebrew/opt/openjdk@17/bin:$PATH"
+    export JAVA_HOME="$(/usr/libexec/java_home -v 17 2>/dev/null || echo /opt/homebrew/opt/openjdk@17)"
+
+### 3. Android SDK and NDK
+
+If not using Android Studio, install the command-line tools:
+
+    mkdir -p ~/Library/Android/sdk/cmdline-tools
+    curl -o /tmp/cmdline-tools.zip https://dl.google.com/android/repository/commandlinetools-mac-11076708_latest.zip
+    unzip /tmp/cmdline-tools.zip -d ~/Library/Android/sdk/cmdline-tools
+    mv ~/Library/Android/sdk/cmdline-tools/cmdline-tools ~/Library/Android/sdk/cmdline-tools/latest
+
+Add to ~/.zshrc:
+
+    export ANDROID_HOME=~/Library/Android/sdk
+    export ANDROID_SDK_ROOT=~/Library/Android/sdk
+    export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+
+Install required SDK components:
+
+    sdkmanager --sdk_root=$ANDROID_HOME \
+        "platform-tools" \
+        "platforms;android-36" \
+        "build-tools;36.0.0" \
+        "ndk;28.2.13676358" \
+        "cmake;3.22.1"
+
+Accept licenses:
+
+    yes | sdkmanager --licenses
+
+### 4. Go (downloaded automatically)
+
+The build system automatically downloads Go 1.24.3 (darwin-arm64 or
+darwin-amd64) into `$GRADLE_USER_HOME/caches/golang/` during the native
+build. No manual Go installation is needed.
+
+## Clone and initialize
+
+    git clone --recurse-submodules https://git.zx2c4.com/wireguard-android
+    cd wireguard-android
+
+If you already cloned without `--recurse-submodules`:
+
+    git submodule update --init --recursive
+
+This populates the required native source directories:
+
+    tunnel/tools/wireguard-tools/   (C sources for wg and wg-quick)
+    tunnel/tools/elf-cleaner/       (ELF post-processing tool)
+
+## Build
+
+Debug APK:
+
+    ./gradlew assembleDebug
+
+Release APK (requires signing config):
+
+    ./gradlew assembleRelease
+
+Run unit tests:
+
+    ./gradlew test
+
+## Common build failures
+
+### "Cannot find source file: wireguard-tools/src/wg-quick/android.c"
+
+Submodules are not initialized. Run:
+
+    git submodule update --init --recursive
+
+### "flock: command not found"
+
+Install the flock formula:
+
+    brew install flock
+
+### "sha256sum: command not found"
+
+Install coreutils:
+
+    brew install coreutils
+
+Ensure `/opt/homebrew/opt/coreutils/libexec/gnubin` is in your PATH, or
+symlink sha256sum:
+
+    sudo ln -sf /opt/homebrew/bin/gsha256sum /usr/local/bin/sha256sum
+
+### CMake or NDK not found
+
+Install via sdkmanager:
+
+    sdkmanager "ndk;28.2.13676358" "cmake;3.22.1"
+
+### Java version mismatch
+
+The project requires JDK 17. Verify with:
+
+    java -version
+
+If Homebrew's JDK isn't picked up:
+
+    export JAVA_HOME=/opt/homebrew/opt/openjdk@17

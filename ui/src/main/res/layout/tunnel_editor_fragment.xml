@@ -8,6 +8,8 @@
 
     <data>
 
+        <import type="android.view.View" />
+
         <import type="com.wireguard.android.util.ClipboardUtils" />
 
         <import type="com.wireguard.android.widget.KeyInputFilter" />
@@ -25,6 +27,10 @@
         <variable
             name="name"
             type="String" />
+
+        <variable
+            name="onDemandProxy"
+            type="com.wireguard.android.viewmodel.OnDemandProxy" />
     </data>
 
     <androidx.coordinatorlayout.widget.CoordinatorLayout
@@ -275,6 +281,86 @@
                     app:items="@{config.peers}"
                     app:layout="@{@layout/tunnel_editor_peer}"
                     tools:ignore="UselessLeaf" />
+
+                <com.google.android.material.card.MaterialCardView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:layout_marginTop="16dp"
+                    android:layout_marginEnd="8dp"
+                    android:layout_marginBottom="16dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:padding="8dp">
+
+                        <com.google.android.material.textview.MaterialTextView
+                            android:id="@+id/on_demand_title"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/on_demand_title"
+                            android:textAppearance="?attr/textAppearanceTitleMedium" />
+
+                        <CheckBox
+                            android:id="@+id/on_demand_enable_checkbox"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:checked="@={onDemandProxy.enabled}"
+                            android:text="@string/on_demand_enable" />
+
+                        <LinearLayout
+                            android:id="@+id/on_demand_section"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical"
+                            android:visibility="@{onDemandProxy.enabled ? View.VISIBLE : View.GONE}">
+
+                            <CheckBox
+                                android:id="@+id/on_demand_disconnect_mobile_checkbox"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:checked="@={onDemandProxy.disconnectOnMobile}"
+                                android:text="@string/on_demand_disconnect_mobile" />
+
+                            <CheckBox
+                                android:id="@+id/on_demand_disconnect_trusted_wifi_checkbox"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:checked="@={onDemandProxy.disconnectOnTrustedWifi}"
+                                android:text="@string/on_demand_disconnect_trusted_wifi" />
+
+                            <com.google.android.material.textfield.TextInputLayout
+                                android:id="@+id/on_demand_trusted_wifi_layout"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:hint="@string/on_demand_trusted_wifi_hint">
+
+                                <com.google.android.material.textfield.MaterialAutoCompleteTextView
+                                    style="@style/Widget.Material3.AutoCompleteTextView.FilledBox"
+                                    android:id="@+id/on_demand_ssid_input"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:contentDescription="@string/on_demand_ssid_input_description"
+                                    android:enabled="@{onDemandProxy.disconnectOnTrustedWifi}"
+                                    android:inputType="textNoSuggestions"
+                                    android:maxLength="32"
+                                    android:completionThreshold="1" />
+                            </com.google.android.material.textfield.TextInputLayout>
+
+                            <LinearLayout
+                                android:id="@+id/trusted_wifi_checkbox_list"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:orientation="vertical"
+                                android:visibility="@{onDemandProxy.disconnectOnTrustedWifi ? View.VISIBLE : View.GONE}" />
+                        </LinearLayout>
+                    </LinearLayout>
+                </com.google.android.material.card.MaterialCardView>
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/add_peer_button"
